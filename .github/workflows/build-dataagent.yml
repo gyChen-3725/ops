@@ -1,0 +1,45 @@
+# 构建校验：从应用仓检出代码，编译并跑单元测试。
+# 触发：手动 + 每天凌晨（北京时间 04:00）巡检，及时发现依赖漂移或上游破坏。
+#
+# 说明：GitHub Actions 只能被「本仓库」的事件触发，所以应用仓 push 时的即时校验
+# 仍需在应用仓里放一个极简的 caller（引用可复用工作流）。本文件负责跨仓的定期巡检。
+name: Build - dataagent
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 20 * * *'   # UTC 20:00 = 北京时间 04:00
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout DataAgent
+        uses: actions/checkout@v4
+        with:
+          repository: gyChen-3725/DataAgent
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build and test
+        run: mvn -B -pl app -am verify
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: app/target/surefire-reports/
+          retention-days: 3
+          if-no-files-found: ignore

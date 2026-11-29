@@ -1,0 +1,17 @@
+[Unit]
+Description=DataAgent Java application
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=dataagent
+Group=dataagent
+WorkingDirectory=/var/lib/dataagent
+ExecStart=/usr/bin/java -jar /opt/dataagent/app.jar --spring.config.location=file:/etc/dataagent/application.yml
+Restart=on-failure
+RestartSec=10
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
