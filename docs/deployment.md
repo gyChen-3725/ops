@@ -19,26 +19,24 @@
 
 ```
                  Internet
-                    │  :80 / :443
+                    │  :80（以后有域名再加 :443）
                     ▼
             ┌───────────────┐
             │  nginx (宿主)  │
-            └───────┬───────┘
-          /         │        /charts/
-                    ▼
-      127.0.0.1:8889          127.0.0.1:19000
-   ┌──────────────────┐      ┌──────────────┐
-   │ DataAgent (JAR)  │      │ MinIO (容器) │
-   │ systemd 托管      │      └──────────────┘
-   └────────┬─────────┘
-            │ 127.0.0.1
-   ┌────────▼──────────────────────────────────┐
-   │ docker compose：mysql / redis / pgvector   │
-   │                 mcp-echarts / minio        │
-   └───────────────────────────────────────────┘
+            └───┬───────────┬──────────────┐
+                │ /         │ /dataagent/  │ /dataagent/charts/
+                ▼           ▼              ▼
+       127.0.0.1:8081  127.0.0.1:8889  127.0.0.1:19000
+       PersonalWeb     DataAgent JAR     MinIO
+                           │
+                           ▼
+       docker compose：mysql / redis / pgvector / mcp-echarts / minio
 ```
 
 除 nginx 的 80/443 外，所有端口都只绑定在 `127.0.0.1`。
+
+PersonalWeb 与 DataAgent 共用一个公网 IP，不要求域名。根路径 `/` 转发到个人网站，
+`/dataagent/` 转发到 DataAgent，`/dataagent/charts/` 转发到 MinIO 图表桶。
 
 | 端口 | 归属 | 用途 | 对外 |
 | --- | --- | --- | --- |
@@ -49,11 +47,12 @@
 | 5433 → 5432 | pgvector 容器 | 向量库 | ❌ |
 | 19000 / 19001 | minio 容器 | 对象存储 API / 控制台 | ❌ |
 | 3033 | mcp-echarts | 图表 MCP 服务（与 minio 共用网络空间） | ❌ |
+| 8081 | PersonalWeb 容器 | Astro 静态站点，仅供 nginx 反代 | ❌ |
 
 ## 3. 服务器要求
 
 - Ubuntu 24.04 LTS，2 核 4G 起步（JVM 约 1G + 容器约 1.5G），磁盘 40G+
-- 有公网 IP，安全组只放行 **22 / 80 / 443**
+- 有公网 IP，当前安全组只需放行 **22 / 80**；绑定域名并启用 HTTPS 后再放行 443
 - 需要 Docker Engine 24+ 与 Compose v2（bootstrap 不负责安装，需先用官方脚本装好）
 - 域名（可选）：大陆服务器用域名对外需要先备案
 
@@ -145,17 +144,11 @@ sudo nano /etc/dataagent/application.yml
 | `data-agent.chart.mcp-url` | `http://127.0.0.1:3033/mcp` |
 | 模型 `api-key` | DeepSeek / DashScope 真实 Key |
 
-### 5.4 systemd 与 nginx
+### 5.4 systemd
 
 ```bash
 sudo install -m 0644 ~/ops/apps/dataagent/dataagent.service /etc/systemd/system/dataagent.service
 sudo systemctl daemon-reload
-
-sudo apt install -y nginx
-sudo install -m 0644 ~/ops/apps/dataagent/nginx-site.conf /etc/nginx/sites-available/dataagent
-sudo ln -sf /etc/nginx/sites-available/dataagent /etc/nginx/sites-enabled/dataagent
-sudo rm -f /etc/nginx/sites-enabled/default
-sudo nginx -t && sudo systemctl reload nginx
 ```
 
 ### 5.5 首次发布
@@ -163,14 +156,45 @@ sudo nginx -t && sudo systemctl reload nginx
 ```bash
 bash ~/ops/apps/dataagent/deploy.sh
 curl -I http://127.0.0.1:8889/login.html      # 期望 200
-curl -I http://127.0.0.1/                     # 经 nginx，期望 200
 ```
+
+### 5.6 PersonalWeb 首次部署
+
+PersonalWeb 当前是静态 Astro 站点，通过 Docker 多阶段构建，不要求宿主机安装 Node.js。
+
+```bash
+git clone https://github.com/gyChen-3725/PersonalWeb.git ~/apps/PersonalWeb
+cp ~/apps/PersonalWeb/deploy/.env.example ~/apps/PersonalWeb/deploy/.env
+bash ~/ops/apps/personal-web/deploy.sh
+curl -I http://127.0.0.1:8081/
+```
+
+### 5.7 安装单 IP 统一入口
+
+这是首次切换的最后一步。必须先完成 5.5 的新版 DataAgent 发布和 5.6 的 PersonalWeb 部署，
+再执行：
+
+```bash
+sudo apt install -y nginx
+sudo install -m 0644 ~/ops/apps/dataagent/nginx-site.conf /etc/nginx/sites-available/dataagent
+sudo ln -sf /etc/nginx/sites-available/dataagent /etc/nginx/sites-enabled/dataagent
+sudo rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/personal-web
+sudo nginx -t && sudo systemctl reload nginx
+
+curl -I http://127.0.0.1/                         # PersonalWeb
+curl -I http://127.0.0.1/dataagent/login.html     # DataAgent
+```
+
+公网访问地址是 `http://<服务器IP>/` 与 `http://<服务器IP>/dataagent/`。以后取得域名后，只需
+修改 nginx 的 `server_name` 并配置 HTTPS，两个应用的路径不变。完整说明见
+`apps/personal-web/README.md`。
 
 ## 6. 日常发布
 
 ```bash
 cd ~/ops && git pull --ff-only
 bash apps/dataagent/deploy.sh
+bash apps/personal-web/deploy.sh
 ```
 
 脚本流程：`git pull`（应用仓）→ `mvn -pl app -am -DskipTests clean package` → 备份旧 JAR
@@ -183,6 +207,8 @@ bash apps/dataagent/deploy.sh
 | 用外部 JAR（服务器没 Maven） | `SKIP_BUILD=1 JAR_SRC=/tmp/DataAgent-1.0.1.jar bash apps/dataagent/deploy.sh` |
 | 自定义健康检查 | `HEALTH_URL=http://127.0.0.1:8889/ bash apps/dataagent/deploy.sh` |
 | 手工回滚 | `sudo install -m 0644 /opt/dataagent/app.jar.bak-<时间戳> /opt/dataagent/app.jar && sudo systemctl restart dataagent` |
+
+PersonalWeb 发布前会把当前镜像标记为 `personal-web-site:rollback`，新版本健康检查失败时自动回滚。
 
 备份列表：`ls -1t /opt/dataagent/app.jar.bak-* | head`
 
@@ -197,13 +223,16 @@ bash apps/dataagent/deploy.sh
 | 应用数据 | `/var/lib/dataagent` | dataagent 0750 |
 | 中间件密码 | `~/apps/.../infra/.env` | ubuntu 0600 |
 | 数据卷 | `docker volume ls` 中的 `dataagent_*` | docker 管理 |
+| PersonalWeb 代码 | `~/apps/PersonalWeb` | ubuntu |
+| PersonalWeb 站点端口 | `127.0.0.1:8081` | Docker 管理 |
 
 ## 8. 安全基线
 
-- 安全组只放 22/80/443；应用与中间件端口保持 `127.0.0.1`。
+- 安全组当前只放 22/80；绑定域名并启用 HTTPS 后再放 443。应用与中间件端口保持 `127.0.0.1`。
 - 首次登录后立即改 `admin` 密码，并清理示例账号（`mgr_test`、`*_sales`、`*_analyst`）。
 - 配置文件权限 640，`.env` 权限 600，都不进 Git。
-- 对外提供 HTTPS 后再考虑开放访问；证书用 `certbot --nginx` 自动续期。
+- 没有域名时直接使用公网 IP 和 HTTP；不要把登录密码或敏感数据用于公开演示环境。
+- nginx 的 `_` 默认站点统一按路径分流，不要再启用旧的 PersonalWeb 独立站点配置。
 - 数据库目前没有自动备份，正式使用前应加 `mysqldump` 定时任务并异地保存。
 
 ## 9. 新增一个应用

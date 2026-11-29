@@ -1,0 +1,36 @@
+# 跨仓定期巡检。应用仓 push 时由应用仓自己的 CI 即时校验。
+name: Build - personal-web
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 20 * * *'   # UTC 20:30 = 北京时间 04:30
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Check and build Astro
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout PersonalWeb
+        uses: actions/checkout@v4
+        with:
+          repository: gyChen-3725/PersonalWeb
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build

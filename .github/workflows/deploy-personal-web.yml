@@ -1,0 +1,42 @@
+# 手动登录服务器执行 PersonalWeb 发布脚本。
+#
+# 需要配置仓库 Secrets：
+#   PERSONAL_WEB_HOST     服务器公网 IP
+#   PERSONAL_WEB_USER     ubuntu
+#   PERSONAL_WEB_SSH_KEY  对应 SSH 私钥
+name: Deploy - personal-web
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_args:
+        description: "传给 deploy.sh 的环境变量，例如 SKIP_BUILD=1"
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy-personal-web
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Run deploy.sh over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.PERSONAL_WEB_HOST }}
+          username: ${{ secrets.PERSONAL_WEB_USER }}
+          key: ${{ secrets.PERSONAL_WEB_SSH_KEY }}
+          script_stop: true
+          command_timeout: 25m
+          script: |
+            set -e
+            cd ~/ops
+            git pull --ff-only
+            ${{ inputs.deploy_args }} bash apps/personal-web/deploy.sh
