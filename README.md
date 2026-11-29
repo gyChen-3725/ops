@@ -11,6 +11,7 @@
 | `apps/<app>/` | 单个应用的发布脚本、systemd unit、nginx 站点配置 |
 | `server/` | 新服务器初始化：基础软件、Docker 镜像源、Maven 镜像源 |
 | `.github/workflows/` | 各应用的构建/部署流水线 |
+| `docs/deployment.md` | 从零部署一台服务器、应用首次上线、日常发布全流程 |
 | `docs/runbook.md` | 发布、回滚、排障手册 |
 
 ## 当前纳管的应用
