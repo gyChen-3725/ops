@@ -103,6 +103,24 @@ sudo docker compose ps -a
 预期：四个服务 `healthy`，`minio-init` 为 `Exited (0)`。
 `mysql` 首次启动要导入 `infra/sql/init.sql`，`healthy` 需要 1～2 分钟。
 
+#### 5.1.1 首次切换到 Olist
+
+当前镜像初始化的仍是 Sakila 演示库。首次发布 Olist 版本前，在服务器上完成一次迁移；不要把本机 Docker 数据卷直接复制到服务器。迁移脚本会先备份整个 `data_agent` 库，再建表、导入 9 个 Olist CSV、检查字典与查询，最后切换账号和删除旧业务表。运行期间 DataAgent 服务必须停止。
+
+```bash
+cd ~/apps/DataAgentProject/DataAgent
+# 将 Kaggle Olist 的 9 个原始 CSV 上传到 data/olist/，文件名见脚本开头。
+sudo apt install -y python3-venv
+python3 -m venv ~/dataagent-olist-venv
+~/dataagent-olist-venv/bin/pip install pandas pymysql pyyaml
+sudo systemctl stop dataagent 2>/dev/null || true
+OLIST_PYTHON=~/dataagent-olist-venv/bin/python bash ~/ops/apps/dataagent/migrate-olist.sh
+```
+
+备份和首次凭据文件写在应用仓忽略的 `data/backup/` 下，凭据文件仅当前用户可读。脚本会给每个仍使用 `123456` 的活动账号生成独立随机密码。确认备份非空并另存到服务器外；妥善保存凭据文件，交接后从服务器删除。脚本发现已有 Olist 表会停止；中途失败时先检查数据库状态并从备份恢复，不能直接重复执行。
+
+`init.sql` 和 Olist 权限种子含 `123456` 演示密码，迁移脚本会轮换活动账号。公网开放前停用不需要的演示账号；发布脚本会拒绝仍有默认密码或 Olist 订单为空的数据库。评测接口只供本机 `dev` profile 使用；生产配置不能激活 `dev`，nginx 也会拒绝 `/dataagent/agent/eval/` 和 `/dataagent/bird/eval/`。
+
 > 若 `docker pull` 报 `connection refused` 或解析到异常 IP，是国内 DNS 污染，先看 [runbook.md 第 1 节](runbook.md)。
 
 ### 5.2 系统用户与目录
@@ -142,7 +160,16 @@ sudo nano /etc/dataagent/application.yml
 | `skills.directory` | `/var/lib/dataagent/skills` |
 | `agentscope.state-directory` | `/var/lib/dataagent/agentscope-state` |
 | `data-agent.chart.mcp-url` | `http://127.0.0.1:3033/mcp` |
+| `data-agent.schema.file` | `schema/data_agent-olist.yml` |
+| `data-agent.sql-workflow.chat-enabled` | `true`，启用业务 Chat 的共享查询与结果引用 |
 | 模型 `api-key` | DeepSeek / DashScope 真实 Key |
+
+在已有的 `data-agent` 节点下添加以下配置。若要使用兼容查询路径，可在服务器配置中选择 `false`。
+
+```yaml
+  sql-workflow:
+    chat-enabled: true
+```
 
 ### 5.4 systemd
 
@@ -156,7 +183,17 @@ sudo systemctl daemon-reload
 ```bash
 bash ~/ops/apps/dataagent/deploy.sh
 curl -I http://127.0.0.1:8889/login.html      # 期望 200
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8889/agent/eval/judge # 期望 404
+curl -fsS http://127.0.0.1:3033/health        # 图表 MCP
 ```
+
+#### 5.5.1 业务验收
+
+登录页返回 200 后，用授权的全国和地区账号分别询问「画出 2017 年每月 GMV 折线图，给出全年合计和峰值月份」。核对以下结果。
+
+- 每个账号返回 12 个月的数据。用应用仓 `scripts/olist/smoke_queries.py` 中的「2017 年月度 GMV」查询核对金额。地区账号按该账号的部门范围加过滤，例如东南部使用 `o.dept_id = 404`。
+- 每个账号触发一次 `queryBusinessData`，摘要和图表使用同一个 `result.id`。图表在最终回答中能够打开。
+- 安装 Nginx 后再通过 `/dataagent/` 验证登录、流式回答和图表加载，两个公网评测路由应返回 404。
 
 ### 5.6 PersonalWeb 首次部署
 
@@ -197,20 +234,20 @@ bash apps/dataagent/deploy.sh
 bash apps/personal-web/deploy.sh
 ```
 
-脚本流程：`git pull`（应用仓）→ `mvn -pl app -am -DskipTests clean package` → 备份旧 JAR
-（保留 5 份）→ `install` 到 `/opt/dataagent/app.jar` → `systemctl restart dataagent` →
-轮询健康检查 60 秒 → 失败自动回滚并退出 1。
+DataAgent 发布会锁定应用检出目录，拉取代码并构建，随后备份 JAR 与运行目录中的 `data-analysis/SKILL.md`，默认保留最近 5 次备份。脚本替换这两个文件并重启服务，检查 systemd 状态和登录页 HTTP 状态。重启或就绪检查失败时恢复上一版文件，并检查回滚后的服务。业务验收见 5.5.1。
+
+脚本从应用仓读取内置技能，其他技能目录由应用继续管理。使用外部构建的 JAR 时，传入同一版本的技能文件或保证服务器检出与 JAR 来源一致。
 
 | 场景 | 命令 |
 | --- | --- |
 | 不拉代码，只重建 | `SKIP_PULL=1 bash apps/dataagent/deploy.sh` |
-| 用外部 JAR（服务器没 Maven） | `SKIP_BUILD=1 JAR_SRC=/tmp/DataAgent-1.0.1.jar bash apps/dataagent/deploy.sh` |
+| 用外部 JAR 和对应技能 | `SKIP_BUILD=1 JAR_SRC=/tmp/DataAgent-1.0.1.jar DATA_ANALYSIS_SKILL_SRC=/tmp/data-analysis.SKILL.md bash apps/dataagent/deploy.sh` |
 | 自定义健康检查 | `HEALTH_URL=http://127.0.0.1:8889/ bash apps/dataagent/deploy.sh` |
-| 手工回滚 | `sudo install -m 0644 /opt/dataagent/app.jar.bak-<时间戳> /opt/dataagent/app.jar && sudo systemctl restart dataagent` |
+| 自定义技能目录 | `SKILLS_DIR=/path/to/skills bash apps/dataagent/deploy.sh`，与 `skills.directory` 一致 |
 
 PersonalWeb 发布前会把当前镜像标记为 `personal-web-site:rollback`，新版本健康检查失败时自动回滚。
 
-备份列表：`ls -1t /opt/dataagent/app.jar.bak-* | head`
+手工回滚见 [排障手册](runbook.md#回滚)。同一备份前缀的 `.skill` 文件是对应的数据分析技能。
 
 ## 7. 路径约定
 

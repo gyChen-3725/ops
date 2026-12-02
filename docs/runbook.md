@@ -9,17 +9,16 @@ bash apps/dataagent/deploy.sh
 bash apps/personal-web/deploy.sh
 ```
 
-脚本行为：`git pull`（应用仓）→ `mvn -pl app -am -DskipTests clean package` → 备份现有
-`/opt/dataagent/app.jar`（保留最近 5 份）→ 安装新包 → `systemctl restart dataagent` →
-轮询 `http://127.0.0.1:8889/login.html` 最多 60 秒；失败则自动回滚到备份并退出 1。
+DataAgent 发布会备份并替换 JAR 和 `data-analysis/SKILL.md`。重启后默认用最多 60 秒确认服务处于 active 状态且登录页返回 200。发布失败时恢复这两个文件并检查回滚后的服务。上线验证见 [部署手册 5.5.1](deployment.md#551-业务验收)。
 
 常用变体：
 
 | 场景 | 命令 |
 | --- | --- |
 | 不拉代码，只重新构建 | `SKIP_PULL=1 bash apps/dataagent/deploy.sh` |
-| 用传上来的 JAR（服务器没装 Maven） | `SKIP_BUILD=1 JAR_SRC=/tmp/DataAgent-1.0.1.jar bash apps/dataagent/deploy.sh` |
+| 用传上来的 JAR 和对应技能 | `SKIP_BUILD=1 JAR_SRC=/tmp/DataAgent-1.0.1.jar DATA_ANALYSIS_SKILL_SRC=/tmp/data-analysis.SKILL.md bash apps/dataagent/deploy.sh` |
 | 改健康检查地址 | `HEALTH_URL=http://127.0.0.1:8889/ bash apps/dataagent/deploy.sh` |
+| 调整就绪等待 | `HEALTH_TIMEOUT_SECONDS=90 bash apps/dataagent/deploy.sh` |
 
 PersonalWeb 常用变体：
 
@@ -31,13 +30,18 @@ PersonalWeb 常用变体：
 
 ## 回滚
 
-脚本会自动回滚。手工回滚：
+手工回滚时，先选定同一次发布产生的备份前缀。JAR 备份旁的 `.skill` 是配套技能。使用旧版脚本留下的 JAR 备份时，从该版本的应用仓检出同版技能。
 
 ```bash
 sudo ls -1t /opt/dataagent/app.jar.bak-* | head
-sudo install -m 0644 /opt/dataagent/app.jar.bak-<时间戳> /opt/dataagent/app.jar
+backup=/opt/dataagent/app.jar.bak-YYYYMMDD-HHMMSS-PID
+sudo systemctl stop dataagent
+sudo install -m 0644 "$backup" /opt/dataagent/app.jar
+sudo install -o dataagent -g dataagent -m 0640 "$backup.skill" /var/lib/dataagent/skills/data-analysis/SKILL.md
 sudo systemctl restart dataagent
 ```
+
+首次切换 Olist 会修改数据库结构。需要恢复 Sakila 时，使用迁移前的数据库备份，并配套恢复原 JAR、技能和配置。
 
 PersonalWeb 的自动回滚镜像是 `personal-web-site:rollback`。手工回滚：
 

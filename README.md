@@ -43,8 +43,9 @@ bash apps/dataagent/deploy.sh
 bash apps/personal-web/deploy.sh
 ```
 
-DataAgent 脚本会执行 Maven 构建、JAR 备份、重启和健康检查；PersonalWeb 脚本会构建容器镜像、
-启动并健康检查。两者失败时都会自动回滚。
+DataAgent 脚本会构建、备份并安装 JAR 和内置数据分析技能，然后重启并检查服务。重启或就绪检查失败时，会恢复发布前的文件。PersonalWeb 脚本会构建容器镜像并检查启动，健康检查失败时恢复上一镜像。
+
+首次发布 Olist 版本须先按 [部署手册 5.1.1](docs/deployment.md) 运行 `apps/dataagent/migrate-olist.sh`，完成备份、CSV 导入与默认密码轮换。发布脚本会检查 Olist 订单和活动账号密码。
 
 公网使用同一个 IP：`/` 是个人网站，`/dataagent/` 是 DataAgent。首次切换路由时必须先发布
 DataAgent，再部署 PersonalWeb，最后安装并 reload `apps/dataagent/nginx-site.conf`。

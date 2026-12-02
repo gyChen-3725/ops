@@ -5,7 +5,7 @@
 #   DATAAGENT_USER     ubuntu
 #   DATAAGENT_SSH_KEY  对应私钥（ed25519，只读部署权限即可）
 #
-# 服务器侧前提：~/ops 已 clone 且能 git pull；ubuntu 用户对 install / systemctl restart dataagent 有免密 sudo。
+# 服务器已检出 ~/ops 且能拉取代码。部署用户需能访问 Docker，并有权限以免密 sudo 管理发布文件及重启和停止 dataagent。
 name: Deploy - dataagent
 
 on:
